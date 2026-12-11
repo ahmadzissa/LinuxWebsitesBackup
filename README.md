@@ -200,6 +200,18 @@ webbackup menu           # admin menu on the server itself
 See `agent/` — the agent is fully usable by itself; the dashboard just drives
 the same commands over SSH.
 
+### Backup resource limits
+
+Scheduled backups, dashboard jobs and manual runs use a default
+`BACKUP_CPU_QUOTA="50"` in the agent. On systemd hosts this caps the backup
+processes at half of one CPU core, with lower CPU and disk priority. On
+other hosts the agent uses lower priority, with no hard CPU quota.
+
+Adjust `BACKUP_CPU_QUOTA` in `/etc/webbackup/webbackup.conf` if needed. Set it
+to `0` to disable these controls. To limit network upload separately, set
+`BWLIMIT="2048"` for 2 MiB/s. An existing `BWLIMIT="0"` leaves upload speed
+unlimited. Hestia's own backup jobs use their separate settings.
+
 ## Snapshot layout on the NAS
 
 ```

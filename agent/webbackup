@@ -61,7 +61,8 @@ NAS_RETRY_HOURS="6"            # ...for up to N hours (0 = fail immediately)
 RESTORE_KEEP_DAYS="3"          # auto-delete /root/webbackup-restore after N days
 
 STAGING_DIR="/var/backups/webbackup"   # local staging area
-BWLIMIT="0"                    # rsync bandwidth limit in KB/s (0 = unlimited)
+BACKUP_CPU_QUOTA="50"          # Percent of one CPU (0 = unrestricted)
+BWLIMIT="0"                    # rsync bandwidth limit in KiB/s (0 = unlimited)
 SCHEDULE_CRON="30 3 * * *"     # default: daily 03:30
 NOTIFY_WEBHOOK=""              # optional webhook URL (Slack/Discord/ntfy...)
 NOTIFY_EMAIL=""                # optional email (needs local mail command)
@@ -150,6 +151,7 @@ NAS_RETRY_HOURS="$NAS_RETRY_HOURS"
 RESTORE_KEEP_DAYS="$RESTORE_KEEP_DAYS"
 
 STAGING_DIR="$STAGING_DIR"
+BACKUP_CPU_QUOTA="$BACKUP_CPU_QUOTA"
 BWLIMIT="$BWLIMIT"
 SCHEDULE_CRON="$SCHEDULE_CRON"
 NOTIFY_WEBHOOK="$NOTIFY_WEBHOOK"
@@ -181,7 +183,7 @@ rsync_up() {  # rsync_up <local_dir/> <remote_subpath>
     build_ssh_opts
     local extra=()
     [ "${BWLIMIT:-0}" != "0" ] && extra+=(--bwlimit="$BWLIMIT")
-    rsync -az --partial "${extra[@]}" -e "ssh ${SSH_OPTS[*]}" \
+    rsync -a --partial "${extra[@]}" -e "ssh ${SSH_OPTS[*]}" \
         "$1" "$SYNO_USER@$SYNO_HOST:$2"
 }
 
@@ -619,10 +621,31 @@ resolve_roots() {
     true
 }
 
+run_with_backup_limits() {
+    local -a command=(nice -n 10)
+    if command -v ionice >/dev/null 2>&1; then
+        command+=(ionice -t -c 2 -n 7)
+    fi
+    command+=(env WEBBACKUP_RESOURCES_APPLIED=1 "$BASH" "$0" run "$@")
+
+    if [ -d /run/systemd/system ] && command -v systemd-run >/dev/null 2>&1; then
+        systemd-run --scope --quiet --property="CPUQuota=${BACKUP_CPU_QUOTA}%" -- "${command[@]}"
+        return $?
+    fi
+
+    log WARN "Systemd CPU quota unavailable. Running with lower backup priority."
+    "${command[@]}"
+}
+
 cmd_run() {
     need_root run
     require_configured
     local cron_mode="${1:-}"
+    if [ "$BACKUP_CPU_QUOTA" != 0 ] && [ "${WEBBACKUP_RESOURCES_APPLIED:-}" != 1 ]; then
+        [[ "$BACKUP_CPU_QUOTA" =~ ^[1-9][0-9]*$ ]] || die "BACKUP_CPU_QUOTA must be a whole number (0 disables resource limits)"
+        run_with_backup_limits "$@"
+        return $?
+    fi
     command -v python3 >/dev/null && [ -f "$ARCHIVE_HELPER" ] || \
         die "agent helper missing — reinstall the agent using install.sh or Update backup agent in the dashboard"
 
@@ -1153,7 +1176,7 @@ cmd_uninstall() {
 case "${1:-menu}" in
     setup)     cmd_setup ;;
     menu)      cmd_menu ;;
-    run)       load_config; cmd_run "${2:-}" ;;
+    run)       cmd_run "${2:-}" ;;
     detect)    cmd_detect ;;
     test)      cmd_test ;;
     list)      cmd_list ;;
